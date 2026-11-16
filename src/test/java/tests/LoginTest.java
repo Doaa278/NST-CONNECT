@@ -21,11 +21,14 @@ public class LoginTest {
     }
 
     // Common method to launch the selected browser
+    // Headed locally, Headless on GitHub Actions
 
     private Browser launchBrowser(Playwright playwright, String browserName) {
 
+        boolean isCI = Boolean.parseBoolean(System.getenv("CI"));
+
         BrowserType.LaunchOptions options =
-                new BrowserType.LaunchOptions().setHeadless(false);
+                new BrowserType.LaunchOptions().setHeadless(isCI);
 
         if (browserName.equals("msedge")) {
             options.setChannel("msedge");
