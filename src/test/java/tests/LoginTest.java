@@ -3,15 +3,25 @@ package tests;
 
 import com.microsoft.playwright.*;
 import org.testng.Assert;
+import org.testng.ITestResult;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 import pages.LoginPage;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
 public class LoginTest {
 
-    // Browser DataProvider
-    // Every test will run once on Chromium and once on Edge
+    private Playwright playwright;
+    private Browser browser;
+    private Page page;
+    private LoginPage loginPage;
+    private String currentBrowserName;
 
+    // Every test runs on Chromium and Edge
     @DataProvider(name = "browsers")
     public Object[][] browsers() {
         return new Object[][]{
@@ -20,10 +30,12 @@ public class LoginTest {
         };
     }
 
-    // Common method to launch the selected browser
-    // Headed locally, Headless on GitHub Actions
+    // Launch the selected browser
+    private void startBrowser(String browserName) {
 
-    private Browser launchBrowser(Playwright playwright, String browserName) {
+        currentBrowserName = browserName;
+
+        playwright = Playwright.create();
 
         boolean isCI = Boolean.parseBoolean(System.getenv("CI"));
 
@@ -34,360 +46,385 @@ public class LoginTest {
             options.setChannel("msedge");
         }
 
-        return playwright.chromium().launch(options);
+        browser = playwright.chromium().launch(options);
+
+        page = browser.newPage();
+
+        // Log browser console messages
+        page.onConsoleMessage(message ->
+                System.out.println(
+                        "[BROWSER CONSOLE][" + message.type() + "] "
+                                + message.text()
+                )
+        );
+
+        // Log JavaScript errors
+        page.onPageError(error ->
+                System.out.println("[PAGE ERROR] " + error)
+        );
+
+        // Log failed network requests
+        page.onRequestFailed(request ->
+                System.out.println(
+                        "[REQUEST FAILED] "
+                                + request.url()
+                                + " | "
+                                + request.failure()
+                )
+        );
+
+        loginPage = new LoginPage(page);
+    }
+
+    // Capture diagnostics if a test fails
+    @AfterMethod(alwaysRun = true)
+    public void captureDiagnostics(ITestResult result) {
+
+        if (result.getStatus() == ITestResult.FAILURE) {
+
+            System.out.println("\n========== TEST FAILURE DIAGNOSTICS ==========");
+            System.out.println("Test: " + result.getName());
+            System.out.println("Browser: " + currentBrowserName);
+            System.out.println("Failure: " + result.getThrowable());
+
+            if (page != null) {
+
+                try {
+                    System.out.println("Current URL: " + page.url());
+                    System.out.println("Page title: " + page.title());
+
+                    Path screenshotDirectory =
+                            Paths.get("target", "playwright-artifacts");
+
+                    Files.createDirectories(screenshotDirectory);
+
+                    String screenshotName =
+                            result.getName() + "-" + currentBrowserName + ".png";
+
+                    Path screenshotPath =
+                            screenshotDirectory.resolve(screenshotName);
+
+                    page.screenshot(
+                            new Page.ScreenshotOptions()
+                                    .setPath(screenshotPath)
+                                    .setFullPage(true)
+                    );
+
+                    System.out.println(
+                            "Screenshot saved: " + screenshotPath.toAbsolutePath()
+                    );
+
+                } catch (Exception e) {
+                    System.out.println(
+                            "Could not capture screenshot or page details: "
+                                    + e.getMessage()
+                    );
+                }
+            }
+
+            System.out.println("===============================================\n");
+        }
+
+        // Close browser after diagnostics
+        if (browser != null) {
+            browser.close();
+            browser = null;
+        }
+
+        if (playwright != null) {
+            playwright.close();
+            playwright = null;
+        }
     }
 
     @Test(dataProvider = "browsers")
     public void validLoginTest(String browserName) {
 
-        try (Playwright playwright = Playwright.create()) {
+        startBrowser(browserName);
 
-            Browser browser = launchBrowser(playwright, browserName);
-            Page page = browser.newPage();
-            LoginPage loginPage = new LoginPage(page);
+        String email = System.getenv("NST_EMAIL");
+        String password = System.getenv("NST_PASSWORD");
+        String otp = System.getenv("NST_OTP");
 
-            String email = System.getenv("NST_EMAIL");
-            String password = System.getenv("NST_PASSWORD");
-            String otp = System.getenv("NST_OTP");
+        Assert.assertNotNull(email, "Please configure NST_EMAIL");
+        Assert.assertNotNull(password, "Please configure NST_PASSWORD");
+        Assert.assertNotNull(otp, "Please configure NST_OTP");
 
-            Assert.assertNotNull(email, "Please configure NST_EMAIL");
-            Assert.assertNotNull(password, "Please configure NST_PASSWORD");
-            Assert.assertNotNull(otp, "Please configure NST_OTP");
+        loginPage.open();
+        loginPage.enterEmail(email);
+        loginPage.enterPassword(password);
+        loginPage.clickSignIn();
 
-            loginPage.open();
-            loginPage.enterEmail(email);
-            loginPage.enterPassword(password);
-            loginPage.clickSignIn();
+        page.getByText(
+                "Enter your code",
+                new Page.GetByTextOptions().setExact(true)
+        ).waitFor();
 
-            page.getByText(
-                    "Enter your code",
-                    new Page.GetByTextOptions().setExact(true)
-            ).waitFor();
+        Assert.assertTrue(
+                loginPage.isMfaVisible(),
+                "MFA page was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isMfaVisible(),
-                    "MFA page was not displayed on " + browserName
-            );
+        loginPage.enterOtp(otp);
+        loginPage.clickMfaSubmit();
 
-            loginPage.enterOtp(otp);
-            loginPage.clickMfaSubmit();
+        page.waitForURL(url -> !url.contains("/login"));
 
-            page.waitForURL(url -> !url.contains("/login"));
-
-            Assert.assertFalse(
-                    page.url().contains("/login"),
-                    "User was not redirected after successful login on " + browserName
-            );
-
-            browser.close();
-        }
+        Assert.assertFalse(
+                page.url().contains("/login"),
+                "User was not redirected after successful login on " + browserName
+        );
     }
 
     @Test(dataProvider = "browsers")
     public void invalidPasswordTest(String browserName) {
 
-        try (Playwright playwright = Playwright.create()) {
+        startBrowser(browserName);
 
-            Browser browser = launchBrowser(playwright, browserName);
-            Page page = browser.newPage();
-            LoginPage loginPage = new LoginPage(page);
+        String email = System.getenv("NST_EMAIL");
+        Assert.assertNotNull(email, "Please configure NST_EMAIL");
 
-            String email = System.getenv("NST_EMAIL");
-            Assert.assertNotNull(email, "Please configure NST_EMAIL");
+        loginPage.open();
+        loginPage.enterEmail(email);
+        loginPage.enterPassword("WrongPassword123!");
+        loginPage.clickSignIn();
 
-            loginPage.open();
-            loginPage.enterEmail(email);
-            loginPage.enterPassword("WrongPassword123!");
-            loginPage.clickSignIn();
+        page.getByText(
+                "Email or password does not match.",
+                new Page.GetByTextOptions().setExact(true)
+        ).waitFor(new Locator.WaitForOptions().setTimeout(5000));
 
-            page.getByText(
-                    "Email or password does not match.",
-                    new Page.GetByTextOptions().setExact(true)
-            ).waitFor(new Locator.WaitForOptions().setTimeout(5000));
+        Assert.assertTrue(
+                loginPage.isInvalidLoginMessageVisible(),
+                "Invalid login message was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isInvalidLoginMessageVisible(),
-                    "Invalid login message was not displayed on " + browserName
-            );
+        Assert.assertTrue(
+                loginPage.isPasswordValidationMessageVisible(),
+                "Password validation message was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isPasswordValidationMessageVisible(),
-                    "Password validation message was not displayed on " + browserName
-            );
-
-            Assert.assertTrue(
-                    page.url().contains("/login"),
-                    "User should remain on the login page on " + browserName
-            );
-
-            browser.close();
-        }
+        Assert.assertTrue(
+                page.url().contains("/login"),
+                "User should remain on the login page on " + browserName
+        );
     }
 
     @Test(dataProvider = "browsers")
     public void invalidEmailTest(String browserName) {
 
-        try (Playwright playwright = Playwright.create()) {
+        startBrowser(browserName);
 
-            Browser browser = launchBrowser(playwright, browserName);
-            Page page = browser.newPage();
-            LoginPage loginPage = new LoginPage(page);
+        loginPage.open();
+        loginPage.enterEmail("invalid.user@example.com");
+        loginPage.enterPassword("TestPassword123!");
+        loginPage.clickSignIn();
 
-            loginPage.open();
-            loginPage.enterEmail("invalid.user@example.com");
-            loginPage.enterPassword("TestPassword123!");
-            loginPage.clickSignIn();
+        page.getByText(
+                "Email or password does not match.",
+                new Page.GetByTextOptions().setExact(true)
+        ).waitFor(new Locator.WaitForOptions().setTimeout(5000));
 
-            page.getByText(
-                    "Email or password does not match.",
-                    new Page.GetByTextOptions().setExact(true)
-            ).waitFor(new Locator.WaitForOptions().setTimeout(5000));
+        Assert.assertTrue(
+                loginPage.isInvalidLoginMessageVisible(),
+                "Invalid login message was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isInvalidLoginMessageVisible(),
-                    "Invalid login message was not displayed on " + browserName
-            );
+        Assert.assertTrue(
+                loginPage.isPasswordValidationMessageVisible(),
+                "Password validation message was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isPasswordValidationMessageVisible(),
-                    "Password validation message was not displayed on " + browserName
-            );
+        Assert.assertTrue(
+                page.url().contains("/login"),
+                "User should remain on the login page on " + browserName
+        );
 
-            Assert.assertTrue(
-                    page.url().contains("/login"),
-                    "User should remain on the login page on " + browserName
-            );
-
-            Assert.assertFalse(
-                    loginPage.isMfaVisible(),
-                    "MFA page should not be displayed for invalid email on " + browserName
-            );
-
-            browser.close();
-        }
+        Assert.assertFalse(
+                loginPage.isMfaVisible(),
+                "MFA page should not be displayed for invalid email on " + browserName
+        );
     }
 
     @Test(dataProvider = "browsers")
     public void emptyCredentialsTest(String browserName) {
 
-        try (Playwright playwright = Playwright.create()) {
+        startBrowser(browserName);
 
-            Browser browser = launchBrowser(playwright, browserName);
-            Page page = browser.newPage();
-            LoginPage loginPage = new LoginPage(page);
+        loginPage.open();
+        loginPage.clickSignIn();
 
-            loginPage.open();
-            loginPage.clickSignIn();
+        Assert.assertTrue(
+                loginPage.isEmailRequiredMessageVisible(),
+                "Email required message was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isEmailRequiredMessageVisible(),
-                    "Email required message was not displayed on " + browserName
-            );
+        Assert.assertTrue(
+                loginPage.isPasswordRequiredMessageVisible(),
+                "Password required message was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isPasswordRequiredMessageVisible(),
-                    "Password required message was not displayed on " + browserName
-            );
-
-            Assert.assertTrue(
-                    page.url().contains("/login"),
-                    "User should remain on the login page on " + browserName
-            );
-
-            browser.close();
-        }
+        Assert.assertTrue(
+                page.url().contains("/login"),
+                "User should remain on the login page on " + browserName
+        );
     }
 
     @Test(dataProvider = "browsers")
     public void emptyEmailTest(String browserName) {
 
-        try (Playwright playwright = Playwright.create()) {
+        startBrowser(browserName);
 
-            Browser browser = launchBrowser(playwright, browserName);
-            Page page = browser.newPage();
-            LoginPage loginPage = new LoginPage(page);
+        String password = System.getenv("NST_PASSWORD");
+        Assert.assertNotNull(password, "Please configure NST_PASSWORD");
 
-            String password = System.getenv("NST_PASSWORD");
-            Assert.assertNotNull(password, "Please configure NST_PASSWORD");
+        loginPage.open();
+        loginPage.enterPassword(password);
+        loginPage.clickSignIn();
 
-            loginPage.open();
-            loginPage.enterPassword(password);
-            loginPage.clickSignIn();
+        Assert.assertTrue(
+                loginPage.isEmailRequiredMessageVisible(),
+                "Email required message was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isEmailRequiredMessageVisible(),
-                    "Email required message was not displayed on " + browserName
-            );
+        Assert.assertTrue(
+                page.url().contains("/login"),
+                "User should remain on the login page on " + browserName
+        );
 
-            Assert.assertTrue(
-                    page.url().contains("/login"),
-                    "User should remain on the login page on " + browserName
-            );
-
-            Assert.assertFalse(
-                    loginPage.isMfaVisible(),
-                    "MFA page should not be displayed on " + browserName
-            );
-
-            browser.close();
-        }
+        Assert.assertFalse(
+                loginPage.isMfaVisible(),
+                "MFA page should not be displayed on " + browserName
+        );
     }
 
     @Test(dataProvider = "browsers")
     public void emptyPasswordTest(String browserName) {
 
-        try (Playwright playwright = Playwright.create()) {
+        startBrowser(browserName);
 
-            Browser browser = launchBrowser(playwright, browserName);
-            Page page = browser.newPage();
-            LoginPage loginPage = new LoginPage(page);
+        String email = System.getenv("NST_EMAIL");
+        Assert.assertNotNull(email, "Please configure NST_EMAIL");
 
-            String email = System.getenv("NST_EMAIL");
-            Assert.assertNotNull(email, "Please configure NST_EMAIL");
+        loginPage.open();
+        loginPage.enterEmail(email);
+        loginPage.clickSignIn();
 
-            loginPage.open();
-            loginPage.enterEmail(email);
-            loginPage.clickSignIn();
+        Assert.assertTrue(
+                loginPage.isPasswordRequiredMessageVisible(),
+                "Password required message was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isPasswordRequiredMessageVisible(),
-                    "Password required message was not displayed on " + browserName
-            );
+        Assert.assertTrue(
+                page.url().contains("/login"),
+                "User should remain on the login page on " + browserName
+        );
 
-            Assert.assertTrue(
-                    page.url().contains("/login"),
-                    "User should remain on the login page on " + browserName
-            );
-
-            Assert.assertFalse(
-                    loginPage.isMfaVisible(),
-                    "MFA page should not be displayed on " + browserName
-            );
-
-            browser.close();
-        }
+        Assert.assertFalse(
+                loginPage.isMfaVisible(),
+                "MFA page should not be displayed on " + browserName
+        );
     }
 
     @Test(dataProvider = "browsers")
     public void invalidEmailFormatTest(String browserName) {
 
-        try (Playwright playwright = Playwright.create()) {
+        startBrowser(browserName);
 
-            Browser browser = launchBrowser(playwright, browserName);
-            Page page = browser.newPage();
-            LoginPage loginPage = new LoginPage(page);
+        loginPage.open();
+        loginPage.enterEmail("invalid-email");
+        loginPage.enterPassword("TestPassword123!");
+        loginPage.clickSignIn();
 
-            loginPage.open();
-            loginPage.enterEmail("invalid-email");
-            loginPage.enterPassword("TestPassword123!");
-            loginPage.clickSignIn();
+        Assert.assertTrue(
+                loginPage.isEmailFormatValidationVisible(),
+                "Email format validation message was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isEmailFormatValidationVisible(),
-                    "Email format validation message was not displayed on " + browserName
-            );
+        Assert.assertTrue(
+                page.url().contains("/login"),
+                "User should remain on the login page on " + browserName
+        );
 
-            Assert.assertTrue(
-                    page.url().contains("/login"),
-                    "User should remain on the login page on " + browserName
-            );
-
-            Assert.assertFalse(
-                    loginPage.isMfaVisible(),
-                    "MFA page should not be displayed on " + browserName
-            );
-
-            browser.close();
-        }
+        Assert.assertFalse(
+                loginPage.isMfaVisible(),
+                "MFA page should not be displayed on " + browserName
+        );
     }
 
     @Test(dataProvider = "browsers")
     public void passwordCaseSensitivityTest(String browserName) {
 
-        try (Playwright playwright = Playwright.create()) {
+        startBrowser(browserName);
 
-            Browser browser = launchBrowser(playwright, browserName);
-            Page page = browser.newPage();
-            LoginPage loginPage = new LoginPage(page);
+        String email = System.getenv("NST_EMAIL");
+        String password = System.getenv("NST_PASSWORD");
 
-            String email = System.getenv("NST_EMAIL");
-            String password = System.getenv("NST_PASSWORD");
+        Assert.assertNotNull(email, "Please configure NST_EMAIL");
+        Assert.assertNotNull(password, "Please configure NST_PASSWORD");
 
-            Assert.assertNotNull(email, "Please configure NST_EMAIL");
-            Assert.assertNotNull(password, "Please configure NST_PASSWORD");
+        String changedPassword = changeCaseOfFirstLetter(password);
 
-            String changedPassword = changeCaseOfFirstLetter(password);
+        loginPage.open();
+        loginPage.enterEmail(email);
+        loginPage.enterPassword(changedPassword);
+        loginPage.clickSignIn();
 
-            loginPage.open();
-            loginPage.enterEmail(email);
-            loginPage.enterPassword(changedPassword);
-            loginPage.clickSignIn();
+        page.getByText(
+                "Email or password does not match.",
+                new Page.GetByTextOptions().setExact(true)
+        ).waitFor(new Locator.WaitForOptions().setTimeout(5000));
 
-            page.getByText(
-                    "Email or password does not match.",
-                    new Page.GetByTextOptions().setExact(true)
-            ).waitFor(new Locator.WaitForOptions().setTimeout(5000));
+        Assert.assertTrue(
+                loginPage.isInvalidLoginMessageVisible(),
+                "Invalid login message was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isInvalidLoginMessageVisible(),
-                    "Invalid login message was not displayed on " + browserName
-            );
+        Assert.assertTrue(
+                loginPage.isPasswordValidationMessageVisible(),
+                "Password validation message was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isPasswordValidationMessageVisible(),
-                    "Password validation message was not displayed on " + browserName
-            );
-
-            Assert.assertTrue(
-                    page.url().contains("/login"),
-                    "User should remain on the login page on " + browserName
-            );
-
-            browser.close();
-        }
+        Assert.assertTrue(
+                page.url().contains("/login"),
+                "User should remain on the login page on " + browserName
+        );
     }
 
     @Test(dataProvider = "browsers")
     public void emptyOtpTest(String browserName) {
 
-        try (Playwright playwright = Playwright.create()) {
+        startBrowser(browserName);
 
-            Browser browser = launchBrowser(playwright, browserName);
-            Page page = browser.newPage();
-            LoginPage loginPage = new LoginPage(page);
+        String email = System.getenv("NST_EMAIL");
+        String password = System.getenv("NST_PASSWORD");
 
-            String email = System.getenv("NST_EMAIL");
-            String password = System.getenv("NST_PASSWORD");
+        Assert.assertNotNull(email, "Please configure NST_EMAIL");
+        Assert.assertNotNull(password, "Please configure NST_PASSWORD");
 
-            Assert.assertNotNull(email, "Please configure NST_EMAIL");
-            Assert.assertNotNull(password, "Please configure NST_PASSWORD");
+        loginPage.open();
+        loginPage.enterEmail(email);
+        loginPage.enterPassword(password);
+        loginPage.clickSignIn();
 
-            loginPage.open();
-            loginPage.enterEmail(email);
-            loginPage.enterPassword(password);
-            loginPage.clickSignIn();
+        page.getByText(
+                "Enter your code",
+                new Page.GetByTextOptions().setExact(true)
+        ).waitFor();
 
-            page.getByText(
-                    "Enter your code",
-                    new Page.GetByTextOptions().setExact(true)
-            ).waitFor();
+        Assert.assertTrue(
+                loginPage.isMfaVisible(),
+                "MFA page was not displayed on " + browserName
+        );
 
-            Assert.assertTrue(
-                    loginPage.isMfaVisible(),
-                    "MFA page was not displayed on " + browserName
-            );
-
-            if (loginPage.isMfaSubmitEnabled()) {
-                loginPage.clickMfaSubmit();
-            }
-
-            Assert.assertTrue(
-                    page.url().contains("/mfa"),
-                    "User should remain on the MFA page when OTP is empty on " + browserName
-            );
-
-            browser.close();
+        if (loginPage.isMfaSubmitEnabled()) {
+            loginPage.clickMfaSubmit();
         }
+
+        Assert.assertTrue(
+                page.url().contains("/mfa"),
+                "User should remain on the MFA page when OTP is empty on " + browserName
+        );
     }
 
     private String changeCaseOfFirstLetter(String password) {
