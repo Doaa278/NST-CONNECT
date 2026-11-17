@@ -427,6 +427,64 @@ public class LoginTest {
         );
     }
 
+    @Test(dataProvider = "browsers")
+    public void invalidOtpTest(String browserName) {
+
+        startBrowser(browserName);
+
+        String email = System.getenv("NST_EMAIL");
+        String password = System.getenv("NST_PASSWORD");
+
+        Assert.assertNotNull(email, "Please configure NST_EMAIL");
+        Assert.assertNotNull(password, "Please configure NST_PASSWORD");
+
+        // Deliberately incorrect 6-digit OTP
+        String wrongOtp = "000000";
+
+        loginPage.open();
+        loginPage.enterEmail(email);
+        loginPage.enterPassword(password);
+        loginPage.clickSignIn();
+
+        page.getByText(
+                "Enter your code",
+                new Page.GetByTextOptions().setExact(true)
+        ).waitFor();
+
+        Assert.assertTrue(
+                loginPage.isMfaVisible(),
+                "MFA page was not displayed on " + browserName
+        );
+
+        loginPage.enterOtp(wrongOtp);
+        loginPage.clickMfaSubmit();
+
+        page.getByText(
+                "That code did not match.",
+                new Page.GetByTextOptions().setExact(true)
+        ).waitFor();
+
+        Assert.assertTrue(
+                loginPage.isInvalidOtpMessageVisible(),
+                "Invalid OTP message was not displayed on " + browserName
+        );
+
+        Assert.assertTrue(
+                loginPage.isInvalidOtpDescriptionVisible(),
+                "MFA incorrect code description was not displayed on " + browserName
+        );
+
+        Assert.assertTrue(
+                loginPage.isMfaStillVisible(),
+                "User should remain on MFA page after entering an incorrect OTP on " + browserName
+        );
+
+        Assert.assertTrue(
+                page.url().contains("/mfa"),
+                "User should remain on the MFA URL after entering an incorrect OTP on " + browserName
+        );
+    }
+
     private String changeCaseOfFirstLetter(String password) {
 
         char[] characters = password.toCharArray();

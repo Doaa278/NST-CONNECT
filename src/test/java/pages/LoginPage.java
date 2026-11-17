@@ -88,4 +88,22 @@ public class LoginPage {
     public boolean isEmailFormatValidationVisible() {
         return page.locator("#signin-email-error").isVisible();
     }
+    public boolean isInvalidOtpMessageVisible() {
+        return page.getByText(
+                "That code did not match.",
+                new Page.GetByTextOptions().setExact(true)
+        ).isVisible();
+    }
+
+    public boolean isInvalidOtpDescriptionVisible() {
+        return page.getByText(
+                "The MFA code is incorrect.",
+                new Page.GetByTextOptions().setExact(true)
+        ).isVisible();
+    }
+
+    public boolean isMfaStillVisible() {
+        return isMfaVisible();
+    }
+
 }
